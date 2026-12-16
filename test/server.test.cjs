@@ -1,0 +1,20 @@
+const {test}=require('node:test'), assert=require('node:assert/strict'),{spawn}=require('node:child_process'),{once}=require('node:events'),{createServer}=require('node:net');
+test('static page, restricted student roster, opt-in, sign-in, CSV and progress',async t=>{
+ const finder=createServer();finder.listen(0,'127.0.0.1');await once(finder,'listening');let port=finder.address().port;await new Promise(r=>finder.close(r));
+ const child=spawn(process.execPath,['server.mjs'],{env:{...process.env,PORT:String(port),HOST:'127.0.0.1',SESSIONLAB_DB:':memory:',SESSIONLAB_TEACHER:'teacher',SESSIONLAB_TEACHER_PASSWORD:'teacherTest123',SESSIONLAB_INVITE_CODE:'testInvite12345'},stdio:['ignore','pipe','pipe']});
+ t.after(()=>child.kill());await Promise.race([once(child.stdout,'data'),once(child,'exit').then(()=>{throw Error('server exited')})]);
+ const call=(path,opts)=>fetch('http://127.0.0.1:'+port+path,opts);
+ const post=(path,body,cookie)=>call(path,{method:'POST',headers:{'Content-Type':'application/json',...(cookie?{cookie}:{})},body:JSON.stringify(body)});
+ assert.match(await(await call('/')).text(),/SessionLab/);
+ assert.equal((await call('/api/roster')).status,403);
+ const st={name:'learner',password:'studentTest123',invite:'testInvite12345'};
+ assert.equal((await post('/api/join',st)).status,403);
+ assert.equal((await post('/api/join',{...st,consent:'on'})).status,201);
+ const teacher=(await post('/api/login',{name:'teacher',password:'teacherTest123'})).headers.get('set-cookie').split(';')[0];
+ assert.equal((await(await call('/api/roster',{headers:{cookie:teacher}})).json()).students[0].last,null);
+ const learner=(await post('/api/login',st)).headers.get('set-cookie').split(';')[0];
+ assert.equal((await call('/api/roster',{headers:{cookie:learner}})).status,403);
+ assert.equal((await post('/api/progress',{seen:2,attempts:1,correct:1,exams:0},learner)).status,200);
+ assert.equal((await(await call('/api/roster',{headers:{cookie:teacher}})).json()).students[0].seen,2);
+ assert.match(await(await call('/api/roster.csv',{headers:{cookie:teacher}})).text(),/"learner"/);
+});
